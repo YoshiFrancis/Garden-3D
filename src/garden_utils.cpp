@@ -3,12 +3,14 @@
 #include <fstream>
 #include <iostream>
 #include <sstream>
+#include <string>
 
 using namespace garden_3d;
 
 static void print_flower_data(const std::string &filename, FlowerData &data) {
 
   std::cout << "Printing flower data for file: " << filename << "\n";
+  std::cout << "Name: " << data.name << "\n";
   for (int idx = 0; idx < data.positions.size(); ++idx) {
     std::cout << " <" << data.positions[idx].x << "," << data.positions[idx].y
               << "," << data.positions[idx].z << ">";
@@ -34,7 +36,10 @@ garden_3d::parse_flower_file(const std::string &filename) {
     return std::nullopt;
   }
 
+  std::string name;
+  std::getline(file, name);
   std::string line;
+
   while (std::getline(file, line)) {
     std::istringstream iss(line);
     std::string x, y, z, r, g, b;
@@ -54,7 +59,15 @@ garden_3d::parse_flower_file(const std::string &filename) {
       return std::nullopt;
     }
   }
+  data.name = name;
 
   print_flower_data(filename, data);
   return data;
+}
+
+void 
+garden_3d::register_flower(FlowerData data) {
+  flower_id curr_id = next_id;
+  ++next_id;
+  flowers_map[curr_id] = data;
 }
