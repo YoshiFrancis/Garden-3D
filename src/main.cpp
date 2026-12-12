@@ -1,236 +1,194 @@
+#include <algorithm>
 #include <iostream>
 #include <memory>
-#include <filesystem>
-#include <algorithm>
 #include <stdexcept>
-#include "glstate.hpp"
-// glstate.hpp pulls in the Galogen loader (gl_core_3_3.h), so tell GLFW not to
-// include any OpenGL headers of its own.
+#include <string>
+#include <vector>
+
+#include "application.hpp"
+#include "draw.hpp"
+#include "garden.hpp"
+#include "util.hpp"
+#include "terminal_input.hpp"
+#include <glm/gtc/type_ptr.hpp>
+
 #define GLFW_INCLUDE_NONE
 #include <GLFW/glfw3.h>
-namespace fs = std::filesystem;
 
-std::vector<std::string> meshFilenames;		// Paths to .obj files to load
+namespace {
 
-// The window we render into
 GLFWwindow* window = nullptr;
+std::unique_ptr<garden_3d::Application> application;
 
-// OpenGL state
-std::unique_ptr<GLState> glState;
-
-// Initialization functions
-void initGLFW();
-void findObjFiles();
-
-// Callback functions
-void display();
-void framebufferSize(GLFWwindow* window, int width, int height);
-void key(GLFWwindow* window, int key, int scancode, int action, int mods);
-void mouseBtn(GLFWwindow* window, int button, int action, int mods);
-void mouseMove(GLFWwindow* window, double x, double y);
-void scroll(GLFWwindow* window, double xoffset, double yoffset);
-void idle();
-void cleanup();
-
-// Program entry point
-int main(int argc, char** argv) {
-	try {
-		// Create the window and OpenGL context
-		initGLFW();
-		findObjFiles();
-		// Initialize OpenGL (buffers, shaders, etc.)
-		glState = std::unique_ptr<GLState>(new GLState());
-		glState->initializeGL();
-
-		// Tell the GLState the initial size of the drawable area
-		int fbWidth, fbHeight;
-		glfwGetFramebufferSize(window, &fbWidth, &fbHeight);
-		glState->resizeGL(fbWidth, fbHeight);
-
-	} catch (const std::exception& e) {
-		// Handle any errors
-		std::cerr << "Fatal error: " << e.what() << std::endl;
-		cleanup();
-		return -1;
-	}
-
-	std::cout << "Mouse controls (can only do this when using the overhead camera):" << std::endl;
-	std::cout << "  Left click + drag to rotate camera" << std::endl;
-	std::cout << "  Scroll wheel to zoom in/out" << std::endl;
-	std::cout << "Keyboard controls (can only do this when using the ground camera):" << std::endl;
-	std::cout << "  A:  Turn left" << std::endl;
-	std::cout << "  D:  Turn right" << std::endl;
-	std::cout << "  W:  Move forward" << std::endl;
-	std::cout << "  X:  Move backward" << std::endl;
-	std::cout << "  Z:  Move down" << std::endl;
-	std::cout << "  C:  Move up" << std::endl;
-	std::cout << "  S:  Switch between the two cameras (a ground camera and an overhead camera)" << std::endl;
-	std::cout << "  Esc: Quit" << std::endl;
-	std::cout << std::endl;
-
-	// Execute main loop
-	while (!glfwWindowShouldClose(window)) {
-		idle();				// Per-frame updates
-		display();			// Draw the scene
-		glfwPollEvents();	// Handle input
-	}
-
-	cleanup();
-	return 0;
+void framebufferSize(GLFWwindow*, int width, int height) {
+    glViewport(0, 0, width, height);
+    application->resize(width, height);
 }
 
-// Called by GLFW whenever something goes wrong
-void errorCallback(int error, const char* description) {
-	std::cerr << "GLFW error " << error << ": " << description << std::endl;
+void key(GLFWwindow* window, int key, int, int action, int) {
+    if (action == GLFW_PRESS || action == GLFW_REPEAT) application->stopListless();
+    if (action != GLFW_PRESS) return;
+    if (key == GLFW_KEY_ESCAPE) {
+        glfwSetWindowShouldClose(window, GLFW_TRUE);
+    } else if (key == GLFW_KEY_TAB) {
+        application->toggleView();
+    } else if (key == GLFW_KEY_G) {
+        application->toggleGardenView();
+    } else if (key == GLFW_KEY_P) {
+        application->regenerateRandom();
+    }
 }
 
-// Setup window, OpenGL context, and callbacks
+void mouseButton(GLFWwindow*, int, int action, int) {
+    if (action == GLFW_PRESS) application->stopListless();
+}
+
+void scroll(GLFWwindow*, double, double y_offset) {
+    application->scroll(static_cast<float>(y_offset));
+}
+
+void updateCamera(float delta_seconds) {
+    const float yaw = float(glfwGetKey(window, GLFW_KEY_RIGHT) == GLFW_PRESS)
+                    - float(glfwGetKey(window, GLFW_KEY_LEFT) == GLFW_PRESS);
+    const float pitch = float(glfwGetKey(window, GLFW_KEY_UP) == GLFW_PRESS)
+                      - float(glfwGetKey(window, GLFW_KEY_DOWN) == GLFW_PRESS);
+    const float forward = float(glfwGetKey(window, GLFW_KEY_W) == GLFW_PRESS)
+                        - float(glfwGetKey(window, GLFW_KEY_S) == GLFW_PRESS);
+    const float right = float(glfwGetKey(window, GLFW_KEY_D) == GLFW_PRESS)
+                      - float(glfwGetKey(window, GLFW_KEY_A) == GLFW_PRESS);
+    if (yaw == 0.0f && pitch == 0.0f && forward == 0.0f && right == 0.0f) return;
+
+    application->stopListless();
+    auto& camera = application->currentCamera();
+    const bool ground_view = application->view() == garden_3d::GARDEN_GROUND_VIEW;
+    const float angle = 60.0f * delta_seconds;
+    if (yaw != 0.0f || pitch != 0.0f) {
+        if (ground_view) camera.look(yaw * angle, pitch * angle);
+        else camera.orbit(yaw * angle, pitch * angle);
+    }
+
+    if (!ground_view || (forward == 0.0f && right == 0.0f)) return;
+
+    const glm::vec2 movement(forward, right);
+    const float distance = 2.0f * garden_3d::TILE_SIZE * delta_seconds / glm::length(movement);
+    camera.walk(forward * distance, right * distance);
+}
+
 void initGLFW() {
-	glfwSetErrorCallback(errorCallback);
-	if (!glfwInit())
-		throw std::runtime_error("Failed to initialize GLFW");
+    glfwSetErrorCallback([](int, const char* description) {
+        std::cerr << "GLFW error: " << description << '\n';
+    });
+    if (!glfwInit()) {
+        throw std::runtime_error("Failed to initialize GLFW");
+    }
 
-	// Set window and context settings
-	int width = 800; int height = 800;
-	glfwWindowHint(GLFW_CONTEXT_VERSION_MAJOR, 3);
-	glfwWindowHint(GLFW_CONTEXT_VERSION_MINOR, 3);
-	glfwWindowHint(GLFW_OPENGL_PROFILE, GLFW_OPENGL_CORE_PROFILE);
-	// Required on macOS to get a 3.3 core context
-	glfwWindowHint(GLFW_OPENGL_FORWARD_COMPAT, GLFW_TRUE);
-	glfwWindowHint(GLFW_DEPTH_BITS, 24);
-	glfwWindowHint(GLFW_DOUBLEBUFFER, GLFW_TRUE);
+    glfwWindowHint(GLFW_CONTEXT_VERSION_MAJOR, 3);
+    glfwWindowHint(GLFW_CONTEXT_VERSION_MINOR, 3);
+    glfwWindowHint(GLFW_OPENGL_PROFILE, GLFW_OPENGL_CORE_PROFILE);
+    glfwWindowHint(GLFW_OPENGL_FORWARD_COMPAT, GLFW_TRUE);
+    glfwWindowHint(GLFW_DEPTH_BITS, 24);
+    window = glfwCreateWindow(800, 800, "Garden view", nullptr, nullptr);
+    if (!window) {
+        throw std::runtime_error("Failed to create an OpenGL 3.3 window");
+    }
+    glfwMakeContextCurrent(window);
+    glfwSwapInterval(1);
+    glfwSetFramebufferSizeCallback(window, framebufferSize);
+    glfwSetKeyCallback(window, key);
+    glfwSetMouseButtonCallback(window, mouseButton);
+    glfwSetScrollCallback(window, scroll);
 
-	// Create the window
-	window = glfwCreateWindow(width, height, "GLFW Window", nullptr, nullptr);
-	if (!window) {
-		glfwTerminate();
-		throw std::runtime_error("Failed to create GLFW window (is OpenGL 3.3 available?)");
-	}
-
-	// Make its context current before doing anything with OpenGL
-	glfwMakeContextCurrent(window);
-	glfwSwapInterval(1);	// Vsync
-
-	// GLFW callbacks
-	glfwSetFramebufferSizeCallback(window, framebufferSize);
-	glfwSetKeyCallback(window, key);
-	glfwSetMouseButtonCallback(window, mouseBtn);
-	glfwSetCursorPosCallback(window, mouseMove);
-	glfwSetScrollCallback(window, scroll);
+    int width, height;
+    glfwGetFramebufferSize(window, &width, &height);
+    framebufferSize(window, width, height);
 }
 
-void findObjFiles() {
-	// Search the models/ directory for any file ending in .obj
-	fs::path modelsDir = "models";
-	for (auto& di : fs::directory_iterator(modelsDir)) {
-		if (di.is_regular_file() && di.path().extension() == ".obj")
-			meshFilenames.push_back(di.path().string());
-	}
-	std::sort(meshFilenames.begin(), meshFilenames.end());
-}
+} // namespace
 
-// Draws a frame
-void display() {
-	// Tell the GLState to render the scene
-	glState->paintGL();
+int main(int argc, char** argv) {
+    GLuint shader = 0;
+    std::vector<GLuint> stages;
+    int result = 0;
 
-	// Scene is rendered to the back buffer, so swap the buffers to display it
-	glfwSwapBuffers(window);
-}
+    try {
+        application = std::make_unique<garden_3d::Application>();
+        initGLFW();
+        shader = linkProgram(stages);
+        GLuint vertex_shader = compileShader(GL_VERTEX_SHADER, "shaders/v.glsl");
+        GLuint frag_shader = compileShader(GL_FRAGMENT_SHADER, "shaders/f.glsl");
+        stages.push_back(vertex_shader);
+        stages.push_back(frag_shader);
+        shader = linkProgram(stages);
+        for (GLuint stage : stages) {
+            glDeleteShader(stage);
+        }
+        stages.clear();
+        GLint xform_location = glGetUniformLocation(shader, "xform");
 
-// Called when the drawable area is resized (note: on a high-DPI display this is
-// bigger than the window size reported by glfwGetWindowSize)
-void framebufferSize(GLFWwindow* window, int width, int height) {
-	// Tell OpenGL the new framebuffer size
-	glState->resizeGL(width, height);
-}
+        TerminalInput terminal;
+        application->printHelp(std::cout);
 
-// Called when a key is pressed, released, or auto-repeated
-void key(GLFWwindow* window, int key, int scancode, int action, int mods) {
-	// Only respond to presses (and auto-repeats, so holding a key keeps moving)
-	if (action == GLFW_RELEASE) return;
+        std::cout << "Loaded " << garden_3d::flowers_map.size() << " saved flowers; "
+                  << application->currentGarden().getClusters().size() << " clusters.\n";
 
-	switch (key) {
-	case GLFW_KEY_ESCAPE:	// Quit
-		glfwSetWindowShouldClose(window, GLFW_TRUE);
-		break;
-	case GLFW_KEY_S:	// switch camera
-		glState->switchCam();
-		break;
-	case GLFW_KEY_A:	// turn left
-		glState->getCamera(glState->getCamType()).turnLeft();
-		break;
-	case GLFW_KEY_D:	// turn right
-		glState->getCamera(glState->getCamType()).turnRight();
-		break;
-	case GLFW_KEY_W:	// move forward
-		glState->getCamera(glState->getCamType()).moveForward();
-		break;
-	case GLFW_KEY_X:	// move backward
-		glState->getCamera(glState->getCamType()).moveBackward();
-		break;
-	case GLFW_KEY_C:	// move up
-		glState->getCamera(glState->getCamType()).moveUp();
-		break;
-	case GLFW_KEY_Z:	// move down
-		glState->getCamera(glState->getCamType()).moveDown();
-		break;
-    case GLFW_KEY_I:
-        glState->offsetCamera(0.1f);
-        break;
-    case GLFW_KEY_O:
-        glState->offsetCamera(-0.1f);
-        break;
-	} 
-}
+        glClearColor(0.2f, 0.2f, 0.2f, 1.0f);
+        glEnable(GL_DEPTH_TEST);
 
-// Called when a mouse button is pressed or released
-void mouseBtn(GLFWwindow* window, int button, int action, int mods) {
-	if (button != GLFW_MOUSE_BUTTON_LEFT) return;
+        double previous_time = glfwGetTime();
+        int frames = 0;
+        while (!glfwWindowShouldClose(window)) {
+            glfwPollEvents();
 
-	double x, y;
-	glfwGetCursorPos(window, &x, &y);
+            for (const std::string& line : terminal.pollLines()) {
+                if (!application->executeCommand(line, std::cout)) {
+                    glfwSetWindowShouldClose(window, GLFW_TRUE);
+                    break;
+                }
+            }
+            if (glfwWindowShouldClose(window)) break;
 
-	// Press left mouse button
-	if (action == GLFW_PRESS)
-		glState->beginCameraRotate(glm::vec2(x, y));
-	// Release left mouse button
-	else if (action == GLFW_RELEASE)
-		glState->endCameraRotate();		// Stop camera rotation
-}
+            const double current_time = glfwGetTime();
 
-// Called when the mouse moves
-void mouseMove(GLFWwindow* window, double x, double y) {
-	if (glState->isCamRotating()) {
-		// Rotate the camera if currently rotating
-		glState->rotateCamera(glm::vec2(x, y));
-	}
-}
+            const float delta_seconds = std::min(float(current_time - previous_time), 0.1f);
+            previous_time = current_time;
+            updateCamera(delta_seconds);
 
-// Called when the scroll wheel moves
-void scroll(GLFWwindow* window, double xoffset, double yoffset) {
-	if (yoffset > 0)
-		glState->offsetCamera(-0.1f);	// "Zoom in"
-	else if (yoffset < 0)
-		glState->offsetCamera(0.1f);	// "Zoom out"
-}
+            application->updateListless(delta_seconds);
+            glClear(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT);
+            glUseProgram(shader);
 
-// Called once per frame, before drawing
-void idle() {
-	// TODO: anything that happens every frame (e.g. movement) should be done here
-	// The scene is redrawn every iteration of the main loop, so there is nothing
-	// else you need to do to make an update show up on screen
-}
+            auto& camera = application->currentCamera();
+            const glm::mat4 xform = camera.getProj() * camera.getView();
+            glUniformMatrix4fv(xform_location, 1, GL_FALSE, glm::value_ptr(xform));
+            const bool garden_view = application->view() != garden_3d::FLOWER_VIEW;
+            const bool ground_view = application->view() == garden_3d::GARDEN_GROUND_VIEW;
 
-// Called when the window is closed or the event loop is otherwise exited
-void cleanup() {
-	// Delete the GLState object, calling its destructor, which releases the
-	// OpenGL objects. This has to happen while the context is still alive.
-	glState.reset(nullptr);
+            if (garden_view) {
+                garden_3d::draw_floor(application->floor());
+                garden_3d::draw_data(application->gardenData());
+            } else { // flower_view
+                garden_3d::draw_data(std::vector<garden_3d::FlowerData>{application->flowerData()});
+            }
 
-	if (window) {
-		glfwDestroyWindow(window);
-		window = nullptr;
-	}
-	glfwTerminate();
+            glUseProgram(0);
+
+            glfwSwapBuffers(window);
+        }
+    } catch (const std::exception& error) {
+        std::cerr << "Fatal error: " << error.what() << '\n';
+        result = 1;
+    }
+
+    // Release GL resources while the window's context is still current.
+    for (GLuint stage : stages) {
+        glDeleteShader(stage);
+    }
+    if (shader) {
+        glDeleteProgram(shader);
+    }
+    if (window) {
+        glfwDestroyWindow(window);
+    }
+    glfwTerminate();
+    return result;
 }
