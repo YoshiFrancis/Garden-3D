@@ -1,73 +1,80 @@
 #include "garden_utils.hpp"
+#include "garden.hpp"
 
+#include <charconv>
+#include <cmath>
+#include <filesystem>
 #include <fstream>
-#include <iostream>
 #include <sstream>
-#include <string>
+#include <stdexcept>
 
 using namespace garden_3d;
 
-static void print_flower_data(const std::string &filename, FlowerData &data) {
-
-  std::cout << "Printing flower data for file: " << filename << "\n";
-  std::cout << "Name: " << data.name << "\n";
-  for (int idx = 0; idx < data.positions.size(); ++idx) {
-    std::cout << " <" << data.positions[idx].x << "," << data.positions[idx].y
-              << "," << data.positions[idx].z << ">";
-  }
-  std::cout << "\n";
-
-  for (int idx = 0; idx < data.colors.size(); ++idx) {
-    std::cout << " <" << data.colors[idx].x << "," << data.colors[idx].y << ","
-              << data.colors[idx].z << ">";
-  }
-  std::cout << "\n";
-}
-
-std::optional<FlowerData>
-garden_3d::parse_flower_file(const std::string &filename) {
-
-  FlowerData data;
-
-  std::ifstream file(FLOWER_DIR + filename);
-
-  if (!file.is_open()) {
-    std::cerr << "Error opening flower file: " << filename << "\n";
-    return std::nullopt;
-  }
-
-  std::string name;
-  std::getline(file, name);
-  std::string line;
-
-  while (std::getline(file, line)) {
-    std::istringstream iss(line);
-    std::string x, y, z, r, g, b;
-    std::getline(iss, x, ',');
-    std::getline(iss, y, ',');
-    std::getline(iss, z, '|');
-    std::getline(iss, r, ',');
-    std::getline(iss, g, ',');
-    std::getline(iss, b);
-    try {
-      glm::vec3 pos = glm::vec3(std::stoi(x), std::stoi(y), std::stoi(z));
-      glm::vec3 rgb = glm::vec3(std::stoi(r), std::stoi(g), std::stoi(b));
-      data.positions.push_back(pos);
-      data.colors.push_back(rgb);
-    } catch (std::exception e) {
-      std::cerr << "Error pasing file: " << e.what() << "\n";
-      return std::nullopt;
+// mainly for manually crafted flower files
+bool garden_3d::valid_flower_data(const FlowerData& data) {
+    if (data.positions.empty() || data.positions.size() != data.colors.size()) return false;
+    glm::vec3 minimum = data.positions.front();
+    glm::vec3 maximum = minimum;
+    for (std::size_t i = 0; i < data.positions.size(); ++i) {
+        for (int rgb = 0; rgb < 3; ++rgb) {
+            if (data.colors[i][rgb] < 0 || data.colors[i][rgb] > 255) 
+                return false;
+        }
+        minimum = glm::min(minimum, data.positions[i]);
+        maximum = glm::max(maximum, data.positions[i]);
     }
-  }
-  data.name = name;
-
-  print_flower_data(filename, data);
-  return data;
+    
+    return maximum.x - minimum.x + 1 <= TILE_SIZE &&
+           maximum.z - minimum.z + 1 <= TILE_SIZE;
 }
 
-void 
-garden_3d::register_flower(FlowerData data) {
-  flower_id curr_id = next_id;
-  ++next_id;
-  flowers_map[curr_id] = data;
+std::optional<FlowerData> garden_3d::parse_flower_file(const std::string& filename) {
+    std::ifstream file(std::filesystem::path(FLOWER_DIR) / filename);
+    FlowerData data;
+    std::string line;
+    if (!std::getline(file, data.name) || !std::getline(file, line) ||
+        data.name.find_first_not_of(" \t\r") == std::string::npos ||
+        line.compare(0, FLOWER_GENERATION_ID_PREFIX.size(), FLOWER_GENERATION_ID_PREFIX) != 0) {
+        return std::nullopt;
+    }
+    if (data.name.back() == '\r') data.name.pop_back();
+    if (line.back() == '\r') line.pop_back();
+
+    unsigned int id;
+    const char* end = line.data() + line.size();
+    const auto result = std::from_chars(line.data() + FLOWER_GENERATION_ID_PREFIX.size(), end, id);
+    if (result.ec == std::errc{} && result.ptr == end) data.generation_id = id;
+
+    while (std::getline(file, line)) {
+        if (line.find_first_not_of(" \t\r") == std::string::npos) continue;
+        glm::vec3 position, color;
+        char comma1, comma2, bar, comma3, comma4;
+        std::istringstream input(line);
+        if (!(input >> position.x >> comma1 >> position.y >> comma2 >> position.z
+                    >> bar >> color.r >> comma3 >> color.g >> comma4 >> color.b) ||
+            comma1 != ',' || comma2 != ',' || bar != '|' ||
+            comma3 != ',' || comma4 != ',') return std::nullopt;
+        input >> std::ws;
+        if (!input.eof()) return std::nullopt;
+        data.positions.push_back(position);
+        data.colors.push_back(color);
+    }
+    if (file.bad() || !valid_flower_data(data)) return std::nullopt;
+    return data;
+}
+
+flower_id garden_3d::register_flower(FlowerData data) {
+    if (!valid_flower_data(data)) {
+        throw std::invalid_argument("Flower data is invalid in register_flower");
+    }
+
+    for (auto& entry : flowers_map) {
+        if (entry.second.name == data.name) {
+            entry.second = std::move(data);
+            return entry.first;
+        }
+    }
+    const flower_id id = next_id++;
+    flowers_map.emplace(id, std::move(data));
+    return id;
 }
