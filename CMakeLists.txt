@@ -12,8 +12,8 @@ find_package(OpenGL REQUIRED)
 
 add_executable(base_glfw
     src/main.cpp
-    src/test_main.cpp
-    src/lsystem.cpp
+    src/application.cpp
+    src/terminal_input.cpp
     src/util.cpp
     src/gl_core_3_3.c
     src/camera.cpp
@@ -21,10 +21,6 @@ add_executable(base_glfw
     src/flower.cpp
     src/garden.cpp
     src/garden_utils.cpp
-    src/camera_hw1.cpp
-    src/glstate.cpp
-    src/scene.cpp
-    src/mesh.cpp
 )
 
 target_include_directories(base_glfw PRIVATE
@@ -36,3 +32,19 @@ target_link_libraries(base_glfw PRIVATE
     glm::glm
     OpenGL::GL
 )
+
+include(CTest)
+if(BUILD_TESTING)
+    add_executable(garden_workflow_tests
+        tests/garden_workflow.cpp
+        src/application.cpp
+        src/terminal_input.cpp
+        src/camera.cpp
+        src/flower.cpp
+        src/garden.cpp
+        src/garden_utils.cpp
+    )
+    target_include_directories(garden_workflow_tests PRIVATE include src)
+    target_link_libraries(garden_workflow_tests PRIVATE glm::glm)
+    add_test(NAME garden_workflow COMMAND garden_workflow_tests)
+endif()
